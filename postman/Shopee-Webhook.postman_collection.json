@@ -1,0 +1,145 @@
+{
+  "info": {
+    "_postman_id": "wms-shopee-webhook-2026-08-06",
+    "name": "WMS — Shopee Webhook",
+    "description": "Koleksi untuk mengetes endpoint Shopee order webhook. Jalankan SEEDER dulu agar ada data Gudang/Variant/Mapping/Inventory.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:8000", "type": "string" },
+    { "key": "warehouse_id", "value": "1", "type": "string" },
+    { "key": "order_sn_success", "value": "SHP-2026-998877", "type": "string" },
+    { "key": "order_sn_dup", "value": "SHP-2026-DUPLICATE", "type": "string" },
+    { "key": "order_sn_no_stock", "value": "SHP-2026-NOSTOCK", "type": "string" },
+    { "key": "order_sn_unknown_sku", "value": "SHP-2026-NOMAP", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "0. Setup — Migrate + Seed (jalankan via terminal, bukan di Postman)",
+      "item": [
+        {
+          "name": "(instruksi) Setup",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/_setup", "host": ["{{base_url}}"], "path": ["_setup"] },
+            "description": "Jalankan di terminal project:\n  php artisan migrate:fresh --force\n  php artisan db:seed --class=ShopeeSeeder  (atau seed manual lihat README.md)\n\nAtau jalankan seeder ad-hoc di bawah."
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. SUCCESS — stok cukup (201)",
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": [
+          "pm.test('Status 201', () => pm.response.to.have.status(201));",
+          "pm.test('Body status=success', () => {",
+          "  const j = pm.response.json();",
+          "  pm.expect(j.status).to.eql('success');",
+          "  pm.expect(j.data.total_physical_items_deducted).to.eql(6);",
+          "});"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_sn\": \"{{order_sn_success}}\",\n  \"warehouse_id\": {{warehouse_id}},\n  \"items\": [\n    { \"marketplace_sku\": \"FIT03\", \"quantity\": 2 }\n  ]\n}"
+        },
+        "url": { "raw": "{{base_url}}/api/webhooks/shopee/orders", "host": ["{{base_url}}"], "path": ["api", "webhooks", "shopee", "orders"] },
+        "description": "qty=2 × multiplier(3) = 6 pcs. Butuh stok ≥6 di variant FIT-VAN."
+      }
+    },
+    {
+      "name": "2. DUPLICATE — order_sn sama (200, idempotent)",
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": [
+          "pm.test('Status 200', () => pm.response.to.have.status(200));",
+          "pm.test('Message=duplicate', () => {",
+          "  const j = pm.response.json();",
+          "  pm.expect(j.message).to.include('already processed');",
+          "  pm.expect(j.data.total_physical_items_deducted).to.eql(6);",
+          "});"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_sn\": \"{{order_sn_success}}\",\n  \"warehouse_id\": {{warehouse_id}},\n  \"items\": [\n    { \"marketplace_sku\": \"FIT03\", \"quantity\": 2 }\n  ]\n}"
+        },
+        "url": { "raw": "{{base_url}}/api/webhooks/shopee/orders", "host": ["{{base_url}}"], "path": ["api", "webhooks", "shopee", "orders"] },
+        "description": "Kirim request yang SAMA PERSIS dengan #1. Harus 200, tidak motong stok lagi."
+      }
+    },
+    {
+      "name": "3. INSUFFICIENT STOCK — stok kurang (422)",
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": [
+          "pm.test('Status 422', () => pm.response.to.have.status(422));",
+          "pm.test('Pesan sesuai spec', () => {",
+          "  const j = pm.response.json();",
+          "  pm.expect(j.status).to.eql('error');",
+          "  pm.expect(j.message).to.match(/^Insufficient physical stock for variant FIT-VAN\\. Requested: 6, Available: \\d+\\.$/);",
+          "});"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_sn\": \"{{order_sn_no_stock}}\",\n  \"warehouse_id\": {{warehouse_id}},\n  \"items\": [\n    { \"marketplace_sku\": \"FIT03\", \"quantity\": 2 }\n  ]\n}"
+        },
+        "url": { "raw": "{{base_url}}/api/webhooks/shopee/orders", "host": ["{{base_url}}"], "path": ["api", "webhooks", "shopee", "orders"] },
+        "description": "Setelah TEST 1, stok FIT-VAN tinggal 4. Request ini butuh 6 → harus 422. Order baru TIDAK boleh tersimpan."
+      }
+    },
+    {
+      "name": "4. VALIDATION FAILURE — items kosong (422)",
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": [
+          "pm.test('Status 422', () => pm.response.to.have.status(422));",
+          "pm.test('Ada errors.items', () => {",
+          "  const j = pm.response.json();",
+          "  pm.expect(j.errors).to.have.property('items');",
+          "});"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_sn\": \"SHP-VALIDATION\",\n  \"warehouse_id\": {{warehouse_id}},\n  \"items\": []\n}"
+        },
+        "url": { "raw": "{{base_url}}/api/webhooks/shopee/orders", "host": ["{{base_url}}"], "path": ["api", "webhooks", "shopee", "orders"] },
+        "description": "items=[] → harus ditolak FormRequest dengan 422."
+      }
+    },
+    {
+      "name": "5. MAPPING NOT FOUND — SKU tidak terdaftar (404)",
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": [
+          "pm.test('Status 404', () => pm.response.to.have.status(404));",
+          "pm.test('Pesan mapping not found', () => {",
+          "  const j = pm.response.json();",
+          "  pm.expect(j.message).to.include('Marketplace SKU mapping not found');",
+          "});"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"order_sn\": \"{{order_sn_unknown_sku}}\",\n  \"warehouse_id\": {{warehouse_id}},\n  \"items\": [\n    { \"marketplace_sku\": \"SKU-TIDAK-ADA\", \"quantity\": 1 }\n  ]\n}"
+        },
+        "url": { "raw": "{{base_url}}/api/webhooks/shopee/orders", "host": ["{{base_url}}"], "path": ["api", "webhooks", "shopee", "orders"] },
+        "description": "SKU tidak ada di marketplace_sku_mappings → firstOrFail() melempar ModelNotFoundException."
+      }
+    }
+  ]
+}
